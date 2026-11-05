@@ -3,6 +3,8 @@ import {timingSafeEqual} from 'node:crypto';
 import {accountRpc,hashPassword,verifyPassword,hashToken,token,cookie,sessionHash,requireAccount,sameOrigin,limit,roster,fail,errorResponse} from '../lib/accounts.js';
 import {validateStyle,nameKey} from '../horse-style.js';
 export const maxDuration=60;
+const isSeasonOwner=user=>user.is_owner===true&&user.player_key==='adrathetrue02';
+const seasonRpc=async args=>{try{return await rpc('sisal_season_reset',args);}catch(e){if(/sisal_season_reset|schema cache/.test(e.message))throw fail('SEASON_SETUP',503);throw e;}};
 const ok=(body,session)=>Response.json(body,{headers:{'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff',...(session!==undefined?{'Set-Cookie':cookie(session)}:{})}});
 export async function GET(req){try{
  const action=new URL(req.url).searchParams.get('action')||'me';
@@ -13,6 +15,7 @@ export async function GET(req){try{
  }
  if(action==='arena'){await requireAccount(req);return Response.json({ok:false,code:'ARENA_REMOVED',error:'SISAL ARENA è stata rimossa.'},{status:410,headers:{'Cache-Control':'private, no-store'}});}
  const user=await requireAccount(req);
+ if(action==='season_reset_status'){if(!isSeasonOwner(user))throw fail('SEASON_OWNER',403);return ok(await seasonRpc({p_session:sessionHash(req)}));}
  if(action==='me')return ok({ok:true,user});
  if(action==='appearances')return ok({ok:true,styles:await accountRpc('appearances',{},sessionHash(req)),excluded:await accountRpc('lineup_exclusions',{},sessionHash(req))});
  if(action==='admin'){if(!user.is_admin)throw fail('FORBIDDEN');return ok({ok:true,...await accountRpc('admin_list',{},sessionHash(req)),roster:await roster()});}
@@ -38,6 +41,14 @@ export async function POST(req){try{
   const s=token();const user=await accountRpc('login',{id:c.id,version:c.version,hash:c.hash,token:hashToken(s),label:req.headers.get('user-agent')||'Dispositivo'});return ok({ok:true,user},s);
  }
  const user=await requireAccount(req);const session=sessionHash(req);
+ if(action==='season_reset'){
+  if(!isSeasonOwner(user))throw fail('SEASON_OWNER',403);
+  if(p.confirmation!=='AZZERA STAGIONE'||!Number.isSafeInteger(p.expected?.own)||!Number.isSafeInteger(p.expected?.opponent))throw fail('SEASON_CONFIRM');
+  await limit(req,'season_reset',user.id);
+  const c=await accountRpc('credentials',{key:user.player_key});
+  if(c?.id!==user.id||!await verifyPassword(p.currentPassword,c.hash))throw fail('RECENT_LOGIN');
+  return ok(await seasonRpc({p_session:session,p_apply:true,p_version:c.version,p_expected:{own:p.expected.own,opponent:p.expected.opponent}}));
+ }
  if(action==='arena_keeper')return Response.json({ok:false,code:'ARENA_REMOVED',error:'SISAL ARENA è stata rimossa.'},{status:410,headers:{'Cache-Control':'private, no-store'}});
  if(action==='logout'||action==='logout_all'){await accountRpc(action,{},session);return ok({ok:true},'');}
  if(action==='appearance'){const appearance=validateStyle({...user.appearance,...p.appearance});if(!Number.isInteger(p.revision))throw fail('CONFLICT');return ok({ok:true,user:await accountRpc(action,{appearance,revision:p.revision},session)});}

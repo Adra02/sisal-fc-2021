@@ -1,6 +1,6 @@
 import {schedulePaper} from '../lib/paper-auto.js';
 import {requireAccount,errorResponse} from '../lib/accounts.js';
-import { withStoreRequest } from '../lib/shared-store.js';
+import { withStoreRequest, pinRoleForWrite, readRoleResetEpoch } from '../lib/shared-store.js';
 import { buildTeam, parseJsonText, normalizePlayersFile, normalizeMatchesFile, detectDataFile, extractHistoricalTotals, resolveStoredTotals } from '../lib/data-pipeline.js';
 import { CATEGORIES, ROLES, assertCategory, assertRole, hasStorageConfig, readAllFiles, writeFile, deleteRole, readRoleTotals, writeRoleTotals, readRoleMemory, writeRoleMemory } from '../lib/shared-store.js';
 import { importTrackerTotals, validateTotals, normalizeTrackerUrl } from '../lib/tracker-import.js';
@@ -35,10 +35,11 @@ function latestUpdatedAt(files) {
  *   -> legge le versioni appena aggiornate.
  */
 async function loadTeam(role, { fresh = false } = {}) {
-  let [files, storedTotals, memory] = await Promise.all([
+  let [files, storedTotals, memory, resetEpoch] = await Promise.all([
     readAllFiles(role, { fresh }),
     readRoleTotals(role, { fresh }),
-    readRoleMemory(role, { fresh })
+    readRoleMemory(role, { fresh }),
+    readRoleResetEpoch(role, { fresh })
   ]);
 
   let team = buildTeam({
@@ -53,6 +54,7 @@ async function loadTeam(role, { fresh = false } = {}) {
 
   return {
     ...team,
+    resetEpoch,
     manualTotals,
     trackerUrl,
     memory: memory || { schemaVersion: 1, snapshots: [] },
@@ -75,8 +77,10 @@ async function handleGET() {
       loadTeam('opponent')
     ]);
 
+    if(own.resetEpoch!==opponent.resetEpoch)return json({ok:false,error:'Stagione appena azzerata. Riprova.'},409);
     return json({
       ok: true,
+      resetEpoch: own.resetEpoch,
       version: 4,
       updatedAt: new Date().toISOString(),
       teams: { own, opponent }
@@ -326,6 +330,7 @@ async function handlePOST(request, actor) {
       const body = await request.json();
       const role = assertRole(String(body?.role || ''));
       const action = String(body?.action || '');
+      await pinRoleForWrite(role,request.headers.get('x-sisal-season'));
       if(action==='completeUpdate'){if(role!=='own')return json({ok:true,gazzetta:{ok:true,skipped:true}});return json({ok:true,gazzetta:await schedulePaper(actor)});}
 
       if (action === 'saveTotals') {
@@ -550,6 +555,7 @@ async function handlePOST(request, actor) {
       }, 413);
     }
 
+    await pinRoleForWrite(role,request.headers.get('x-sisal-season'));
     const raw = parseJsonText(await file.text());
 
     let detected = detectDataFile(
@@ -759,6 +765,7 @@ async function handleDELETE(request) {
       new URL(request.url).searchParams.get('role') || ''
     );
 
+    await pinRoleForWrite(role,request.headers.get('x-sisal-season'));
     await deleteRole(role);
 
     // Dopo la cancellazione vogliamo una risposta sicuramente aggiornata.

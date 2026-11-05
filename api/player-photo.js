@@ -1,4 +1,4 @@
-import {requireAccount,errorResponse,fail} from '../lib/accounts.js';
+import {requireAccount,errorResponse,fail,sessionHash} from '../lib/accounts.js';
 import {rpc,supabase,uploadImage,downloadImage} from '../lib/supabase.js';
 import { createHash } from 'node:crypto';
 import { normalizePlayerName, photoIdentity } from '../lib/player-identity.js';
@@ -26,7 +26,7 @@ function identity(input){
 function belongs(record,key,id,legacy=false){return record?.playerKey===key&&normalizePlayerName(record.playerName)===normalizePlayerName(id.playerName)&&(legacy?!record.clubId||String(record.clubId)===id.clubId:String(record.clubId)===id.clubId);}
 export async function GET(request){
  try{
-  await requireAccount(request);
+  const user=await requireAccount(request);
   const query=new URL(request.url).searchParams,id=identity(Object.fromEntries(query));
   const current=await readRecord(id.playerKey);
   // Tombstones are authoritative: a removed photo must never reappear from legacy storage.
@@ -37,6 +37,16 @@ export async function GET(request){
   // Old storage was not club-scoped. Only the club whose ownership was checked
   // during this repair may use the legacy namespace; other clubs start clean.
   if(id.clubId==='328794')for(const key of keys){const record=await readRecord(key);if(belongs(record,key,id,true)&&validImage(record.dataUrl))return json({ok:true,found:true,dataUrl:record.dataUrl,playerKey:id.playerKey,playerName:record.playerName,clubId:id.clubId,updatedAt:record.updatedAt||null,source:'verified-legacy',revision:0});}
+  if(id.clubId==='328794'&&normalizePlayerName(id.playerName)===user.player_key){
+   const legacy=await rpc('sisal_personal_legacy_photo',{p_session:sessionHash(request)}).catch(e=>{
+    if(/sisal_personal_legacy_photo|schema cache/.test(e.message))return null;
+    throw e;
+   });
+   if(legacy&&belongs(legacy.record,legacy.player_key,id,true)&&!legacy.record.deleted&&legacy.image_path){
+    const dataUrl=await downloadImage(legacy.image_path);
+    if(validImage(dataUrl))return json({ok:true,found:true,dataUrl,playerKey:id.playerKey,playerName:legacy.record.playerName,clubId:id.clubId,updatedAt:legacy.record.updatedAt||null,source:'verified-legacy',revision:0});
+   }
+  }
   return json({ok:true,found:false,dataUrl:'',playerKey:id.playerKey,playerName:id.playerName,clubId:id.clubId,revision:0});
  }catch(e){return errorResponse(e);}
 }

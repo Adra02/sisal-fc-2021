@@ -12,7 +12,11 @@ begin
  delete from public.club_sessions where account_id=target;
  delete from public.club_import_tokens where account_id=target;
  delete from public.club_reset_tokens where account_id=target;
- insert into public.club_reset_tokens(token_hash,account_id) values('${hash}',target);
+ if exists(select 1 from information_schema.columns where table_schema='public' and table_name='club_reset_tokens' and column_name='owner_emergency') then
+  insert into public.club_reset_tokens(token_hash,account_id,owner_emergency) values('${hash}',target,true);
+ else
+  insert into public.club_reset_tokens(token_hash,account_id) values('${hash}',target);
+ end if;
  insert into public.club_account_audit(target,action) values(target,'owner_emergency_recovery');
 end $$;
 commit;

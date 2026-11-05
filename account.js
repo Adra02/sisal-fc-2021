@@ -3,6 +3,7 @@ import {FACE_GROUPS,FACE_LABELS,FACE_DEFAULT} from './jockey-options.js';
 import {OPTIONS,DEFAULT,styleColors,validateStyle,nameKey} from './horse-style.js?v=studio-9';
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let user=null,styles={},directory=null,mode='login',tab='stable',dirty=false,busy=false;
+const isSeasonOwner=()=>user?.is_owner===true&&user.player_key==='adrathetrue02';
 const gate=document.createElement('section');gate.id='ac-gate';gate.className='ac';gate.innerHTML='<div class="ac-login"><h1>Sisal FC 2021</h1><p role="status">Controllo accesso…</p></div>';document.body.append(gate);
 const panel=document.createElement('dialog');panel.id='ac-panel';panel.className='ac';panel.setAttribute('aria-label','Account personale');document.body.append(panel);
 const post=p=>api('',p);
@@ -13,7 +14,7 @@ async function loadDirectory(){directory=await api('directory');if(!directory.ha
 function renderGate(message=''){
  const signup=mode==='register'||mode==='bootstrap',reset=mode==='reset';
  const choices=mode==='bootstrap'?(directory.register||[]).filter(x=>x.key==='adrathetrue02'):signup?directory.register:directory.login;
- gate.innerHTML=`<div class="ac-login"><img class="ac-logo" src="./assets/sisal-branding.png" alt="Sisal FC 2021"><div class="ac-kicker">Club house · accesso squadra</div><h1>${mode==='bootstrap'?'Il club comincia da te.':reset?'Torniamo in squadra.':signup?'Il tuo posto nel club.':'Bentornato in squadra.'}</h1><p>${reset?'Chiedi a un amministratore un codice temporaneo.':signup?'Scegli il tuo giocatore e crea una password personale.':'Il tuo account, la tua scuderia, la tua squadra.'}</p>
+ gate.innerHTML=`<div class="ac-login"><img class="ac-logo" src="./assets/sisal-branding.png" alt="Sisal FC 2021"><div class="ac-kicker">Club house · accesso squadra</div><h1>${mode==='bootstrap'?'Il club comincia da te.':reset?'Torniamo in squadra.':signup?'Il tuo posto nel club.':'Bentornato in squadra.'}</h1><p>${reset?'Chiedi a un amministratore un codice temporaneo. Il proprietario usa il recupero di emergenza da Supabase.':signup?'Scegli il tuo giocatore e crea una password personale.':'Il tuo account, la tua scuderia, la tua squadra.'}</p>
  ${mode!=='bootstrap'?`<div class="ac-tabs" role="tablist"><button data-mode="login" role="tab" aria-selected="${mode==='login'}">Accedi</button><button data-mode="register" role="tab" aria-selected="${mode==='register'}">Crea account</button></div>`:''}
  <form class="ac-card" id="ac-access">${!reset?`<label for="ac-player">Nome giocatore</label><select id="ac-player" name="key" autocomplete="username" required><option value="">Scegli il tuo nome</option>${(choices||[]).map(p=>`<option value="${esc(p.key)}">${esc(p.name)}</option>`).join('')}</select>`:'<label for="ac-token">Codice temporaneo dell’amministratore</label><input id="ac-token" name="token" autocomplete="off" required maxlength="100">'}
  ${mode==='bootstrap'?'<label for="ac-setup">Codice di attivazione del proprietario</label><input id="ac-setup" name="setupCode" type="password" autocomplete="off" required><p class="ac-note">Solo per la prima configurazione. Lo trovi nella variabile privata che hai creato seguendo il tutorial.</p>':''}
@@ -98,9 +99,68 @@ function drawStable(screen){
 }
 async function task(fn){if(busy)return;busy=true;panel.querySelectorAll('button').forEach(b=>b.disabled=true);status(panel,'Operazione in corso…');try{await fn();}catch(e){status(panel,e.message,true);}finally{busy=false;panel.querySelectorAll('button').forEach(b=>b.disabled=false);}}
 function currentPassword(){return '<label for="ac-current">La tua password, per confermare</label><input id="ac-current" name="currentPassword" type="password" autocomplete="current-password" required maxlength="128">';}
+function drawSeasonReset(screen){
+ if(!isSeasonOwner())return;
+ const section=document.createElement('section');
+ section.className='ac-card ac-season-reset';
+ section.innerHTML=`<small>RISERVATO AL PROPRIETARIO</small><h3>Nuova stagione FC</h3>
+ <p>Riparti da zero con la squadra e l’avversario: file, partite, statistiche, totali, storico e vecchie Gazzette vengono eliminati. Le note e le formazioni locali ripartono da zero al prossimo caricamento.</p>
+ <p class="ac-note">Restano gli account, gli accessi, le chiavi Termux, le foto, i cavalli, i fantini e i comunicati del club.</p>
+ <button class="ac-danger" type="button" data-season-preview>Azzera stagione</button>
+ <p class="ac-status" role="status" data-season-status></p>
+ <form hidden data-season-form>
+  <p data-season-summary></p><p><strong>La cancellazione è definitiva.</strong> Conserva i JSON originali prima di proseguire.</p>
+  <label for="ac-season-password">La tua password</label>
+  <input id="ac-season-password" name="currentPassword" type="password" autocomplete="current-password" maxlength="128" required>
+  <label for="ac-season-phrase">Scrivi AZZERA STAGIONE</label>
+  <input id="ac-season-phrase" name="confirmation" autocomplete="off" maxlength="15" required>
+  <div class="ac-row"><button type="button" data-season-cancel>Annulla</button><button class="ac-danger" type="submit">Elimina i dati della stagione</button></div>
+ </form>`;
+ screen.append(section);
+ const button=section.querySelector('[data-season-preview]'),form=section.querySelector('form');
+ const message=section.querySelector('[data-season-status]');
+ let preview=null;
+ const report=(value,error=false)=>{message.textContent=value;message.classList.toggle('ac-error',error);};
+ const cancel=()=>{preview=null;form.reset();form.hidden=true;button.hidden=false;};
+ button.onclick=()=>task(async()=>{
+  report('Controllo l’archivio…');
+  try{
+   const data=await api('season_reset_status');
+   if(!section.isConnected)return;
+   if(!data.hasData){report('Non ci sono dati di stagione da cancellare.');status(panel,'');return;}
+   preview=data;section.querySelector('[data-season-summary]').textContent=
+    `${data.ownFiles} file squadra · ${data.opponentFiles} file avversario · ${data.editions} edizioni della Gazzetta`;
+   button.hidden=true;form.hidden=false;report('');status(panel,'');
+   form.elements.currentPassword.focus();
+  }catch(e){report(e.message,true);status(panel,'');}
+ });
+ section.querySelector('[data-season-cancel]').onclick=()=>{cancel();report('Azzeramento annullato.');button.focus();};
+ form.onsubmit=e=>{
+  e.preventDefault();
+  if(!preview||busy)return;
+  const credentials=Object.fromEntries(new FormData(form));
+  if(credentials.confirmation!=='AZZERA STAGIONE'){report('Scrivi AZZERA STAGIONE per confermare.',true);return;}
+  const expected=preview.expected;
+  form.elements.currentPassword.value='';
+  task(async()=>{
+   report('Azzeramento in corso…');
+   try{
+    await post({action:'season_reset',...credentials,expected});
+    cancel();report('Stagione azzerata. Aggiorno la schermata…');
+    try{sessionStorage.setItem('sisal-season-reset-done','1');}catch{}
+    location.reload();
+   }catch(e){
+    if(['SEASON_CHANGED','SEASON_EMPTY'].includes(e.code))cancel();
+    report(e.name==='TimeoutError'?'Risposta scaduta. Riapri il controllo prima di riprovare: l’azzeramento potrebbe essere già riuscito.':e.message,true);
+    status(panel,'');
+   }
+  });
+ };
+}
 function drawSecurity(screen){screen.innerHTML=`<div class="ac-card"><h3>Password personale</h3><form id="ac-change">${currentPassword()}<label for="ac-new">Nuova password</label><input id="ac-new" name="password" type="password" minlength="12" maxlength="128" autocomplete="new-password" required><label for="ac-repeat">Ripeti nuova password</label><input id="ac-repeat" name="confirm" type="password" minlength="12" maxlength="128" autocomplete="new-password" required><button class="ac-primary ac-wide">Cambia password</button></form><p class="ac-note">Dopo il cambio dovrai accedere nuovamente sui tuoi dispositivi. Anche il collegamento Termux personale viene revocato.</p></div><div class="ac-card"><h3>I tuoi accessi</h3><p>Telefono e PC hanno accessi separati, validi fino a 30 giorni dall’accesso.</p><div class="ac-row"><button data-logout="logout">Esci da questo dispositivo</button><button class="ac-danger" data-logout="logout_all">Esci da tutti i dispositivi</button></div></div>`;
  screen.querySelector('form').onsubmit=e=>{e.preventDefault();const p=Object.fromEntries(new FormData(e.target));if(p.password!==p.confirm)return status(panel,'Le password non coincidono.',true);task(async()=>{await post({...p,action:'password'});await leave();});};
  screen.querySelectorAll('[data-logout]').forEach(b=>b.onclick=()=>task(async()=>{await post({action:b.dataset.logout});await leave();}));
+ drawSeasonReset(screen);
 }
 async function leave(){
  // Clear legacy app drafts/data on this device; no credentials ever live in localStorage.
@@ -110,9 +170,9 @@ async function leave(){
 async function drawAdmin(screen){screen.innerHTML='<p>Caricamento membri…</p>';try{
  const data=await api('admin');if(tab!=='admin')return;const rosterKeys=new Set(data.roster.players.map(p=>p.key));
  screen.innerHTML=`<div class="ac-warning"><b>Iscrizioni e rosa</b><p>Approva una richiesta solo dopo aver verificato con il compagno che sia sua. I JSON statistici non certificano una rosa completa: un’assenza segnala un controllo, non sospende automaticamente.</p><small>${data.roster.available?'File giocatori aggiornato: '+esc(new Date(data.roster.updatedAt).toLocaleString('it-IT')):'Lista giocatori momentaneamente non disponibile. Nessun account è stato sospeso.'}</small></div><div class="ac-card"><label for="ac-admin-password">La tua password per autorizzare le operazioni</label><input id="ac-admin-password" type="password" autocomplete="current-password" maxlength="128"><p class="ac-note">Non viene conservata quando chiudi il pannello.</p></div><h3>Membri · ${data.accounts.length}</h3><div>${data.accounts.sort((a,b)=>(a.status==='pending'?-1:1)-(b.status==='pending'?-1:1)||a.display_name.localeCompare(b.display_name)).map(a=>{
- const buttons=[];if(a.status==='pending')buttons.push(['approve','Approva'],['reject','Rifiuta richiesta']);if(a.status==='active'&&a.id!==user.id)buttons.push(['reset_token','Recupero password']);
+ const buttons=[];if(a.status==='pending')buttons.push(['approve','Approva'],['reject','Rifiuta richiesta']);if(a.status==='active'&&a.id!==user.id&&!a.is_owner)buttons.push(['reset_token','Recupero password']);
  if(!a.is_owner){buttons.push(['delete_account','Elimina account']);if(a.status==='active')buttons.push(['suspend','Sospendi']);if(a.status==='suspended')buttons.push(['reactivate','Riattiva']);if(user.is_admin&&a.status==='active')buttons.push([a.is_admin?'demote':'promote',a.is_admin?'Rimuovi amministratore':'Nomina amministratore']);}
- return `<article class="ac-member" data-account-id="${esc(a.id)}"><div class="ac-member-head"><strong>${esc(a.display_name)}</strong><span>${a.is_owner?'Proprietario':a.is_admin?'Amministratore':'Membro'} · ${({pending:'Da approvare',active:'Attivo',suspended:'Sospeso'})[a.status]}</span></div>${data.roster.available&&!rosterKeys.has(a.player_key)?'<small>Da verificare: non presente nell’ultimo file Giocatori.</small>':''}<div class="ac-row">${buttons.map(([act,label])=>`<button data-member="${esc(a.id)}" data-action="${act}" data-name="${esc(a.display_name)}">${label}</button>`).join('')}</div></article>`;}).join('')}</div>${data.excluded?.length?`<div class="ac-card"><h3>Esclusi dalla formazione</h3><p class="ac-note">Statistiche conservate. Un amministratore può consentire una nuova iscrizione se il giocatore rientra.</p>${data.excluded.map(x=>`<p>${esc(x.name)} <button data-allow="${esc(x.key)}" data-name="${esc(x.name)}">Consenti nuova iscrizione</button></p>`).join('')}</div>`:''}<div class="ac-card"><h3>Collega il tuo Termux</h3><p>Genera una chiave riservata agli aggiornamenti dei dati. Una nuova chiave sostituisce quella precedente di questo amministratore.</p><div class="ac-row"><button data-import="import_token">Genera chiave Termux</button><button data-import="revoke_import">Revoca la mia chiave</button></div></div><div data-secret></div><details class="ac-card"><summary>Ultime operazioni amministrative</summary>${data.audit.map(x=>`<p class="ac-note">${esc(new Date(x.created_at).toLocaleString('it-IT'))} · ${esc(({approve:'Approvazione',reject:'Richiesta rifiutata',suspend:'Sospensione',reactivate:'Riattivazione',promote:'Nomina amministratore',demote:'Rimozione amministratore',reset_token:'Recupero emesso',bootstrap:'Proprietario attivato',register:'Registrazione',password_reset:'Password recuperata',delete_account:'Account eliminato',allow_registration:'Nuova iscrizione consentita'})[x.action]||x.action)} · ${esc(data.accounts.find(a=>a.id===x.target)?.display_name||'Account rimosso')}</p>`).join('')}</details>`;
+ return `<article class="ac-member" data-account-id="${esc(a.id)}"><div class="ac-member-head"><strong>${esc(a.display_name)}</strong><span>${a.is_owner?'Proprietario':a.is_admin?'Amministratore':'Membro'} · ${({pending:'Da approvare',active:'Attivo',suspended:'Sospeso'})[a.status]}</span></div>${data.roster.available&&!rosterKeys.has(a.player_key)?'<small>Da verificare: non presente nell’ultimo file Giocatori.</small>':''}<div class="ac-row">${buttons.map(([act,label])=>`<button data-member="${esc(a.id)}" data-action="${act}" data-name="${esc(a.display_name)}">${label}</button>`).join('')}</div></article>`;}).join('')}</div>${data.excluded?.length?`<div class="ac-card"><h3>Esclusi dalla formazione</h3><p class="ac-note">Statistiche conservate. Un amministratore può consentire una nuova iscrizione se il giocatore rientra.</p>${data.excluded.map(x=>`<p>${esc(x.name)} <button data-allow="${esc(x.key)}" data-name="${esc(x.name)}">Consenti nuova iscrizione</button></p>`).join('')}</div>`:''}<div class="ac-card"><h3>Collega il tuo Termux</h3><p>Genera una chiave riservata agli aggiornamenti dei dati. Una nuova chiave sostituisce quella precedente di questo amministratore.</p><div class="ac-row"><button data-import="import_token">Genera chiave Termux</button><button data-import="revoke_import">Revoca la mia chiave</button></div></div><div data-secret></div><details class="ac-card"><summary>Ultime operazioni amministrative</summary>${data.audit.map(x=>`<p class="ac-note">${esc(new Date(x.created_at).toLocaleString('it-IT'))} · ${esc(({approve:'Approvazione',reject:'Richiesta rifiutata',suspend:'Sospensione',reactivate:'Riattivazione',promote:'Nomina amministratore',demote:'Rimozione amministratore',reset_token:'Recupero emesso',bootstrap:'Proprietario attivato',register:'Registrazione',password_reset:'Password recuperata',delete_account:'Account eliminato',allow_registration:'Nuova iscrizione consentita',season_reset:'Stagione azzerata'})[x.action]||x.action)} · ${esc(data.accounts.find(a=>a.id===x.target)?.display_name||'Account rimosso')}</p>`).join('')}</details>`;
  const perform=(action,id,name,key)=>task(async()=>{const pw=screen.querySelector('#ac-admin-password').value;if(!pw)throw Error('Inserisci la tua password di amministratore.');if(!confirm(`${({delete_account:'Eliminare definitivamente l’account di (le statistiche restano; accessi revocati e giocatore escluso dalla formazione)',allow_registration:'Consentire una nuova iscrizione a',approve:'Approvare',reject:'Rifiutare la richiesta di',suspend:'Sospendere',reactivate:'Riattivare',promote:'Nominare amministratore',demote:'Rimuovere il ruolo amministratore da',reset_token:'Emettere un recupero password per',import_token:'Generare una nuova chiave per',revoke_import:'Revocare la chiave per'})[action]} ${name}?`)){status(panel,'Operazione annullata.');return;}
   const r=await post({action,id,key,currentPassword:pw});screen.querySelector('#ac-admin-password').value='';
   if(r.token){const target=screen.querySelector('[data-secret]');target.innerHTML=`<div class="ac-card"><h3>${action==='reset_token'?'Recupero per '+esc(name):'La tua chiave Termux'}</h3><p>${action==='reset_token'?'Invia questo codice in privato al compagno: dura 30 minuti e si usa una sola volta. Le sue vecchie sessioni sono state chiuse.':'Usala solo nel tuo Termux seguendo il tutorial. Non pubblicarla su GitHub o in chat.'}</p><code class="ac-output">${esc(r.token)}</code><button data-copy>Copia</button></div>`;target.querySelector('[data-copy]').onclick=async()=>{try{await navigator.clipboard.writeText(r.token);status(panel,'Copiato.');}catch{status(panel,'Seleziona il codice e copialo manualmente.');}};target.scrollIntoView({behavior:'smooth',block:'center'});status(panel,'Operazione completata. Il codice non sarà mostrato di nuovo.');}
